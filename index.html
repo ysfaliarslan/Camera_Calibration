@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Quick Camera Calibration</title>
+<style>
+  :root { --bg:#111; --fg:#fff; --accent:#ff6fb5; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--fg);
+    font-family: system-ui, sans-serif; text-align:center; }
+  main { min-height:100%; display:flex; flex-direction:column; align-items:center;
+    justify-content:center; gap:16px; padding:20px; }
+  video { width:100%; max-width:420px; border-radius:16px; background:#000; }
+  .camwrap { position:relative; width:100%; max-width:420px; }
+  .camwrap video { display:block; max-width:none; }
+  #cam { transform: scaleX(-1); }
+  #face { position:absolute; left:var(--face-x); top:var(--face-y); width:var(--face-size);
+    transform:translate(-50%,-50%); pointer-events:none; }
+  button { font-size:1.1rem; padding:14px 28px; border:0; border-radius:999px;
+    background:var(--accent); color:#111; font-weight:700; }
+  button:disabled { opacity:.6; }
+  #prompt { font-size:1.6rem; font-weight:700; min-height:3em; }
+  #rec { color:#ff4d4d; font-size:.9rem; visibility:hidden; }
+  #bar { width:100%; max-width:420px; height:8px; background:#333; border-radius:8px; overflow:hidden; }
+  #fill { height:100%; width:0; background:var(--accent); }
+  .hidden { display:none !important; }
+  small { opacity:.6; }
+</style>
+<!-- person-segmentation model (loaded from the jsDelivr CDN) -->
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/selfie_segmentation@0.1.1675465747/selfie_segmentation.js" crossorigin="anonymous"></script>
+</head>
+<body>
+<main>
+  <section id="intro">
+    <h2>Quick camera calibration</h2>
+    <p>We'll turn on your camera for about 30 seconds and give you a few simple instructions.</p>
+    <button id="start">Start</button><br><br>
+    <small>Your camera is used in this browser only. Nothing is uploaded.</small>
+  </section>
+
+  <section id="stage" class="hidden">
+    <div id="rec">● CAMERA ON</div>
+    <div class="camwrap">
+      <video id="cam" autoplay muted playsinline></video>
+      <svg id="face" viewBox="0 0 100 135" fill="none" stroke="#fff" stroke-width="2"
+           stroke-dasharray="5 4" stroke-linecap="round" opacity=".75">
+        <ellipse cx="50" cy="52" rx="32" ry="42"/>
+        <path d="M8 135 C10 105 28 98 50 98 C72 98 90 105 92 135"/>
+      </svg>
+    </div>
+    <div id="prompt"></div>
+    <div id="bar"><div id="fill"></div></div>
+  </section>
+
+  <section id="reveal" class="hidden">
+    <h2>Surprise! 🎬</h2>
+    <p>Are you a femboy? :3</p>
+    <video id="out" controls playsinline></video><br><br>
+    <a id="dl" download="my-video.webm"><button>Download</button></a>
+    <button id="again" style="background:#444;color:#fff">Delete &amp; retry</button>
+  </section>
+</main>
+
+<script>
+// ===== SETTINGS (edit these) =====
+// Face outline: position of its CENTER inside the camera view, and its width.
+const FACE_X = "50%";     // 0% = left edge, 100% = right edge
+const FACE_Y = "50%";     // 0% = top edge,  100% = bottom edge
+const FACE_SIZE = "55%";  // width of the outline relative to the camera view
+// Music file in the same folder, and where in the song it starts (seconds)
+const MUSIC_FILE = "music.mp3";
+const MUSIC_START = 0;
+// Final video: size, and background colors (top-left -> bottom-right)
+const VIDEO_W = 720, VIDEO_H = 960;
+const BG_COLOR_1 = "#ff9ed0", BG_COLOR_2 = "#ff5fa8";
+const STAR_COUNT = 60;
+const SEG_MODEL = 0;      // 0 = general (better quality), 1 = landscape (faster)
+
+// rec:true = this step ends up in the final video
+const steps = [
+  { t: "Get your face in the middle of the screen 🙂", s: 3 },
+  { t: "Put both fists under your chin 👊", s: 3 },
+  { t: "Tilt your head to the left…", s: 2, rec: false },
+  { t: "…now to the right. Smile!", s: 2, rec: false },
+  { t: "Bounce your head side to side", s: 4, rec: false},
+  { t: "Blink slowly and hold it…", s: 5, rec: true },
+
+  // ----- part 2: fist turns -----
+  { t: "Part 2! Fists back under your chin 👊", s: 3, rec: false },
+  { t: "Keep your head STILL. Turn your fists toward the camera…", s: 3, rec: false },
+  { t: "…and back.", s: 2, rec: false },
+  { t: "Toward the camera again…", s: 2, rec: false },
+  { t: "…and back. Repeat these steps!", s: 1, rec: false },
+  { t: "…and back. Repeat these steps!", s: 3, rec: true },
+  
+  { t: "Part 3! Put the inside of your hands to the sides of your face ✋😄🤚", s: 3, rec: false },
+  { t: "Move your head side to side", s: 3, rec: true },
+  // ----- extra ideas (set rec:false to keep any of these out of the video) -----
+  { t: "Give a little wink 😉", s: 3, rec: true },
+  { t: "Scrunch your nose like a bunny 🐰", s: 1, rec: false },
+  { t: "Scrunch your nose like a bunny 🐰", s: 2, rec: true },
+  { t: "Make the peace sign with your right hand ✌️", s: 2, rec: false },  { t: "And turn it 45 degrees to the left", s: 1, rec: false },
+  { t: "And turn it 45 degrees to the left", s: 3, rec: true },
+  { t: "Last one Fists under chin, hold it! ✨", s: 3, rec: false},
+  { t: "Stick your tongue out 😛", s: 2, rec: false},
+  { t: "Stick your tongue out 😛", s: 3, rec: true}
+];
+// =================================
+
+const $ = id => document.getElementById(id);
+const root = document.documentElement.style;
+root.setProperty("--face-x", FACE_X);
+root.setProperty("--face-y", FACE_Y);
+root.setProperty("--face-size", FACE_SIZE);
+
+let stream, rec, chunks = [], url;
+let audioCtx, musicBuffer, musicDest, musicSrc;
+
+// ---------- music (goes into the recording, NOT the speakers) ----------
+async function prepareMusic() {
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    audioCtx = new AC();
+    await audioCtx.resume();
+    musicDest = audioCtx.createMediaStreamDestination();
+    const res = await fetch(MUSIC_FILE);
+    if (!res.ok) throw new Error("music not found");
+    musicBuffer = await audioCtx.decodeAudioData(await res.arrayBuffer());
+  } catch (e) {
+    console.warn("No music added:", e);
+    musicBuffer = null;
+  }
+}
+function startMusic() {
+  if (!musicBuffer) return;
+  musicSrc = audioCtx.createBufferSource();
+  musicSrc.buffer = musicBuffer;
+  musicSrc.connect(musicDest);
+  musicSrc.start(0, MUSIC_START);
+}
+
+// ---------- final video: person cut out, pink background + white stars ----------
+const comp = document.createElement("canvas");
+comp.width = VIDEO_W; comp.height = VIDEO_H;
+const cc = comp.getContext("2d");
+const stars = Array.from({ length: STAR_COUNT }, () => ({
+  x: Math.random() * VIDEO_W, y: Math.random() * VIDEO_H,
+  r: 6 + Math.random() * 20, p: Math.random() * 6.28, s: 1 + Math.random() * 2.5 }));
+let seg = null, segReady = false, drawing = false;
+
+function sparkle(x, y, r, a) {
+  cc.save(); cc.globalAlpha = a; cc.fillStyle = "#fff"; cc.beginPath();
+  cc.moveTo(x, y - r); cc.quadraticCurveTo(x, y, x + r, y);
+  cc.quadraticCurveTo(x, y, x, y + r); cc.quadraticCurveTo(x, y, x - r, y);
+  cc.quadraticCurveTo(x, y, x, y - r); cc.fill(); cc.restore();
+}
+function drawBackground() {          // used with destination-over: stars first, gradient behind them
+  const t = performance.now() / 1000;
+  stars.forEach(s => sparkle(s.x, s.y, s.r, 0.35 + 0.65 * Math.abs(Math.sin(t * s.s + s.p))));
+  const g = cc.createLinearGradient(0, 0, VIDEO_W, VIDEO_H);
+  g.addColorStop(0, BG_COLOR_1); g.addColorStop(1, BG_COLOR_2);
+  cc.fillStyle = g; cc.fillRect(0, 0, VIDEO_W, VIDEO_H);
+}
+function drawCover(img) {            // fills the whole frame, mirrored like the preview
+  const vw = img.videoWidth || img.width, vh = img.videoHeight || img.height;
+  if (!vw) return;
+  const sc = Math.max(VIDEO_W / vw, VIDEO_H / vh), sw = VIDEO_W / sc, sh = VIDEO_H / sc;
+  cc.save(); cc.translate(VIDEO_W, 0); cc.scale(-1, 1);
+  cc.drawImage(img, (vw - sw) / 2, (vh - sh) / 2, sw, sh, 0, 0, VIDEO_W, VIDEO_H);
+  cc.restore();
+}
+function onSegResults(r) {
+  cc.save();
+  cc.clearRect(0, 0, VIDEO_W, VIDEO_H);
+  cc.globalCompositeOperation = "source-over";
+  drawCover(r.segmentationMask);              // 1. person-shaped mask
+  cc.globalCompositeOperation = "source-in";
+  drawCover(r.image);                         // 2. camera image, only where the person is
+  cc.globalCompositeOperation = "destination-over";
+  drawBackground();                           // 3. pink + stars behind the person
+  cc.restore();
+}
+async function loadSegmenter() {
+  try {
+    seg = new SelfieSegmentation({
+      locateFile: f => "https://cdn.jsdelivr.net/npm/@mediapipe/selfie_segmentation@0.1.1675465747/" + f });
+    seg.setOptions({ modelSelection: SEG_MODEL });
+    seg.onResults(onSegResults);
+    await seg.initialize();
+    segReady = true;
+  } catch (e) {
+    console.warn("Segmentation unavailable, using plain camera:", e);
+    segReady = false;
+  }
+}
+async function pump() {              // runs while the stage is on screen
+  const cam = $("cam");
+  while (drawing) {
+    if (cam.videoWidth) {
+      if (segReady) { try { await seg.send({ image: cam }); } catch (e) { segReady = false; } }
+      else { cc.clearRect(0, 0, VIDEO_W, VIDEO_H); drawCover(cam); }   // fallback: plain camera
+    }
+    await new Promise(r => requestAnimationFrame(r));
+  }
+}
+
+// ---------- flow ----------
+$("start").onclick = async () => {
+  $("start").disabled = true; $("start").textContent = "Loading…";
+  const ready = Promise.all([prepareMusic(), loadSegmenter()]); // starts inside the tap
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video:{ facingMode:"user" }, audio:false });
+  } catch (e) {
+    alert("Camera access is needed to continue.");
+    $("start").disabled = false; $("start").textContent = "Start"; return;
+  }
+  await ready;
+  $("intro").classList.add("hidden");
+  $("stage").classList.remove("hidden");
+  $("cam").srcObject = stream;
+  chunks = [];
+
+  const tracks = [...comp.captureStream(30).getVideoTracks()];
+  if (musicBuffer) tracks.push(...musicDest.stream.getAudioTracks());
+  const recStream = new MediaStream(tracks);
+
+  const mime = MediaRecorder.isTypeSupported("video/webm") ? "video/webm" : "video/mp4";
+  rec = new MediaRecorder(recStream, { mimeType: mime });
+  rec.ondataavailable = e => e.data.size && chunks.push(e.data);
+  rec.onstop = showReveal;
+  $("rec").style.visibility = "visible";
+  drawing = true; pump();
+  run();
+};
+
+async function run() {
+  const total = steps.reduce((a, s) => a + s.s, 0);
+  let elapsed = 0;
+  for (const st of steps) {
+    $("prompt").textContent = st.t;
+    if (st.rec) {
+      if (rec.state === "inactive") { rec.start(); startMusic(); }
+      else if (rec.state === "paused") { rec.resume(); audioCtx && audioCtx.resume(); }
+    } else if (rec.state === "recording") {
+      rec.pause(); audioCtx && audioCtx.suspend();   // skipped steps are left out, music pauses too
+    }
+    for (let i = 0; i < st.s; i++) {
+      await new Promise(r => setTimeout(r, 1000));
+      elapsed++;
+      $("fill").style.width = (elapsed / total * 100) + "%";
+    }
+  }
+  drawing = false;
+  rec.stop();
+  try { musicSrc && musicSrc.stop(); } catch (e) {}
+  stream.getTracks().forEach(t => t.stop());
+}
+
+function showReveal() {
+  const type = rec.mimeType || "video/webm";
+  const blob = new Blob(chunks, { type });
+  url = URL.createObjectURL(blob);
+  $("out").src = url;
+  $("dl").href = url;
+  $("dl").download = "UwU." + (type.includes("mp4") ? "mp4" : "webm");
+  $("stage").classList.add("hidden");
+  $("reveal").classList.remove("hidden");
+}
+
+$("again").onclick = () => {
+  if (url) URL.revokeObjectURL(url);
+  chunks = [];
+  $("out").removeAttribute("src");
+  $("fill").style.width = "0";
+  $("rec").style.visibility = "hidden";
+  $("start").disabled = false; $("start").textContent = "Start";
+  $("reveal").classList.add("hidden");
+  $("intro").classList.remove("hidden");
+};
+</script>
+</body>
+</html>
